@@ -1,0 +1,4 @@
+*.o
+holycmatrix
+lib/libtos.a
+lib/libnchelper.so
