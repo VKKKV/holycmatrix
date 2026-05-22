@@ -46,6 +46,10 @@ public extern "c" I64 get_a_bold();
 /* COLOR_PAIR(n) = (n) << 8  -- use a function because #define + class crashes the compiler */
 I64 cpair(I64 n) { return n << 8; }
 
+/* sizeof assumptions — holyc-lang targets x86_64; sizeof(I64)==8, sizeof(ptr)==8 */
+#define SZ_PTR 8
+#define SZ_I64 8
+
 
 /* ---- matrix cell ---- */
 class cmatrix {
@@ -61,6 +65,13 @@ I64 *updates;
 I64 nlines;
 I64 ncols;
 I64 A_BOLD_VAL;
+
+/* render mode state */
+I64 mcolor;
+I64 rainbow;
+I64 lambda;
+I64 bold;
+I64 oldstyle;
 
 
 /* ---- helpers ---- */
@@ -79,23 +90,18 @@ U0 var_init() {
     I64 i;
     I64 j;
 
-    if (matrix) {
-        Free(matrix[0]);
-        Free(matrix);
-    }
+    // Guard against tiny terminals — rand() % negative is UB
+    if (nlines < 5) nlines = 5;
 
-    matrix     = nmalloc(8 * (nlines + 1));
+    // Called once at startup — globals start at NULL, no cleanup needed.
+    matrix     = nmalloc(SZ_PTR * (nlines + 1));
     matrix[0]  = nmalloc(sizeof(cmatrix) * (nlines + 1) * ncols);
     for (i = 1; i <= nlines; i++)
         matrix[i] = matrix[i - 1] + ncols;
 
-    if (lengths) Free(lengths);
-    if (spaces)  Free(spaces);
-    if (updates) Free(updates);
-
-    lengths = nmalloc(ncols * 8);
-    spaces  = nmalloc(ncols * 8);
-    updates = nmalloc(ncols * 8);
+    lengths = nmalloc(ncols * SZ_I64);
+    spaces  = nmalloc(ncols * SZ_I64);
+    updates = nmalloc(ncols * SZ_I64);
 
     for (i = 0; i <= nlines; i++)
         for (j = 0; j < ncols; j++)
@@ -103,18 +109,68 @@ U0 var_init() {
 
     for (j = 0; j < ncols; j++) {
         spaces[j]  = rand() % nlines + 1;
-        lengths[j]  = rand() % (nlines - 3) + 3;
+        lengths[j]  = rand() % (nlines - 3) + 3;  // safe: nlines >= 5
         updates[j] = rand() % 3 + 1;
         matrix[1][j].val = ' ';
     }
 }
 
 
+U0 render() {
+    I64 i, j, y, z;
+    erase();
+    for (j = 0; j < ncols; j++) {
+        if (oldstyle) { y = 0; z = nlines - 1; }
+        else          { y = 1; z = nlines; }
+
+        for (i = y; i <= z; i++) {
+            move(i - y, j);
+
+            if (matrix[i][j].val == 0 || (matrix[i][j].is_head && !rainbow)) {
+                attron(cpair(2));
+                if (bold) attron(A_BOLD_VAL);
+                if (matrix[i][j].val == 0)
+                    addch('&');
+                else
+                    addch(matrix[i][j].val);
+                if (bold) attroff(A_BOLD_VAL);
+                attroff(cpair(2));
+
+            } else if (matrix[i][j].val == -1 || matrix[i][j].val == ' ') {
+                addch(' ');
+            } else {
+                if (rainbow)
+                    mcolor = 1 + rand() % 6;
+
+                attron(cpair(mcolor));
+
+                if (matrix[i][j].val == 1) {
+                    if (bold) attron(A_BOLD_VAL);
+                    addch('|');
+                    if (bold) attroff(A_BOLD_VAL);
+                } else {
+                    if (bold == 2 || (bold == 1 && matrix[i][j].val % 2 == 0))
+                        attron(A_BOLD_VAL);
+                    if (lambda && matrix[i][j].val != ' ')
+                        addstr("λ");
+                    else
+                        addch(matrix[i][j].val);
+                    if (bold == 2 || (bold == 1 && matrix[i][j].val % 2 == 0))
+                        attroff(A_BOLD_VAL);
+                }
+                attroff(cpair(mcolor));
+            }
+        }
+    }
+    refresh();
+}
+
+
 U0 Main() {
     I64 i, j, y, z, keypress, firstcoldone, rnd;
     I64 randnum, randmin, highnum, running;
-    I64 mcolor, rainbow, lambda, bold, changes;
-    I64 cnt, update_delay, oldstyle;
+    I64 changes;
+    I64 cnt, update_delay;
 
     srand(time(0));
 
@@ -123,7 +179,6 @@ U0 Main() {
     noecho();
     timeout(0);
     curs_set(0);
-    leaveok(0, 1);
 
     nlines = get_lines();
     ncols  = get_cols();
@@ -254,55 +309,15 @@ U0 Main() {
             }
         }
 
-        /* ---- render ---- */
-        erase();
-        for (j = 0; j < ncols; j++) {
-            if (oldstyle) { y = 0; z = nlines - 1; }
-            else          { y = 1; z = nlines; }
-
-            for (i = y; i <= z; i++) {
-                move(i - y, j);
-
-                if (matrix[i][j].val == 0 || (matrix[i][j].is_head && !rainbow)) {
-                    attron(cpair(2));
-                    if (bold) attron(A_BOLD_VAL);
-                    if (matrix[i][j].val == 0)
-                        addch('&');
-                    else
-                        addch(matrix[i][j].val);
-                    if (bold) attroff(A_BOLD_VAL);
-                    attroff(cpair(2));
-
-                } else if (matrix[i][j].val == -1 || matrix[i][j].val == ' ') {
-                    addch(' ');
-                } else {
-                    if (rainbow)
-                        mcolor = 1 + rand() % 6;
-
-                    attron(cpair(mcolor));
-
-                    if (matrix[i][j].val == 1) {
-                        if (bold) attron(A_BOLD_VAL);
-                        addch('|');
-                        if (bold) attroff(A_BOLD_VAL);
-                    } else {
-                        if (bold == 2 || (bold == 1 && matrix[i][j].val % 2 == 0))
-                            attron(A_BOLD_VAL);
-                        if (lambda && matrix[i][j].val != ' ')
-                            addstr("λ");
-                        else
-                            addch(matrix[i][j].val);
-                        if (bold == 2 || (bold == 1 && matrix[i][j].val % 2 == 0))
-                            attroff(A_BOLD_VAL);
-                    }
-                    attroff(cpair(mcolor));
-                }
-            }
-        }
-        refresh();
+        render();
         napms(update_delay * 10);
     }
 
+    Free(matrix[0]);
+    Free(matrix);
+    Free(lengths);
+    Free(spaces);
+    Free(updates);
     curs_set(1);
     erase();
     refresh();
